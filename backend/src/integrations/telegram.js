@@ -384,110 +384,107 @@ class TelegramIntegration {
     await this.safeSend(this.chatId, `⚠️ <b>System Alert:</b> ${this.escapeHtml(error.message)}`);
   }
 
+  // ─── TOOL REGISTRY ────────────────────────────────────────
+  getToolsRegistry() {
+    return {
+      'READ': async (parts, recentEmails, provider, settings) => {
+        const email = this._getEmail(parts[1], recentEmails);
+        if (!email) return { success: false, message: 'Email reference not found.' };
+        if (!email.read) await EmailModel.markAsRead(email.id);
+        const bodySnippet = this.escapeHtml((email.body || '').substring(0, 3000));
+        const extraHtml = `\n\n📧 <b>${this.escapeHtml(email.subject)}</b>\n<i>From: ${this.escapeHtml(email.from_email)}</i>\n━━━━━━━━━━━━━━━━━━\n${bodySnippet}`;
+        const outputMemory = `AI READ Tool Result:\nSubject: ${email.subject}\nFrom: ${email.from_email}\nBody: ${email.body}`;
+        return { success: true, extraHtml, outputMemory };
+      },
+      'REPLY': async (parts, recentEmails, provider, settings) => {
+        if (!provider) return { success: false, message: 'No email provider configured.' };
+        const email = this._getEmail(parts[1], recentEmails);
+        if (!email) return { success: false, message: 'Email reference not found.' };
+        const replyBody = parts.slice(2).join('|').trim();
+        if (!replyBody) return { success: false, message: 'Reply body is empty.' };
+        const toAddress = this.extractEmailAddress(email.from_email);
+        if (!toAddress) return { success: false, message: `Could not extract email address from: "${email.from_email}".` };
+        await provider.integration.sendEmail(toAddress, `Re: ${email.subject}`, replyBody);
+        await StatsModel.increment('emails_sent');
+        return { success: true, message: `Replied to ${email.from_email}` };
+      },
+      'SEND': async (parts, recentEmails, provider, settings) => {
+        if (!provider) return { success: false, message: 'No email provider configured.' };
+        const to = (parts[1] || '').trim();
+        const subject = (parts[2] || '').trim();
+        const body = parts.slice(3).join('|').trim();
+        if (!to || !subject || !body) return { success: false, message: 'SEND requires: to|subject|body.' };
+        const toAddress = this.extractEmailAddress(to);
+        await provider.integration.sendEmail(toAddress, subject, body);
+        await StatsModel.increment('emails_sent');
+        return { success: true, message: `Email sent to ${to}` };
+      },
+      'STAR': async (parts, recentEmails, provider, settings) => {
+        if (!provider) return { success: false, message: 'No email provider configured.' };
+        const email = this._getEmail(parts[1], recentEmails);
+        if (!email) return { success: false, message: 'Email reference not found.' };
+        if (typeof provider.integration.starEmail === 'function') {
+          await provider.integration.starEmail(email.message_id);
+        }
+        await EmailModel.toggleStar(email.id);
+        return { success: true, message: `Starred "${email.subject}"` };
+      },
+      'UNSTAR': async (parts, recentEmails, provider, settings) => {
+        if (!provider) return { success: false, message: 'No email provider configured.' };
+        const email = this._getEmail(parts[1], recentEmails);
+        if (!email) return { success: false, message: 'Email reference not found.' };
+        if (typeof provider.integration.unstarEmail === 'function') {
+          await provider.integration.unstarEmail(email.message_id);
+        }
+        await EmailModel.toggleStar(email.id);
+        return { success: true, message: `Unstarred "${email.subject}"` };
+      },
+      'DELETE': async (parts, recentEmails, provider, settings) => {
+        if (!provider) return { success: false, message: 'No email provider configured.' };
+        const email = this._getEmail(parts[1], recentEmails);
+        if (!email) return { success: false, message: 'Email reference not found.' };
+        if (typeof provider.integration.deleteEmail === 'function') {
+          await provider.integration.deleteEmail(email.message_id);
+        }
+        await EmailModel.delete(email.id);
+        return { success: true, message: `Deleted email: "${email.subject}"` };
+      },
+      'MARKREAD': async (parts, recentEmails, provider, settings) => {
+        const email = this._getEmail(parts[1], recentEmails);
+        if (!email) return { success: false, message: 'Email reference not found.' };
+        await EmailModel.markAsRead(email.id);
+        if (provider && typeof provider.integration.markAsRead === 'function') {
+          await provider.integration.markAsRead(email.message_id).catch(() => {});
+        }
+        return { success: true, message: `Marked as read: "${email.subject}"` };
+      }
+    };
+  }
+
+  _getEmail(refId, recentEmails) {
+    const id = parseInt(refId, 10);
+    if (isNaN(id) || id < 0 || id >= recentEmails.length) return null;
+    return recentEmails[id];
+  }
+
   // ─── EXECUTE TOOL ACTION ──────────────────────────────────
   // Central method that runs a single parsed tool action.
-  // Returns { success, message, extraHtml }
+  // Returns { success, message, extraHtml, outputMemory }
   async executeAction(tag, recentEmails, provider, settings) {
-    // Pattern: [ACTION:TOOLNAME|arg1|arg2|...]
-    const inner = tag.replace(/^\[ACTION:/i, '').replace(/\]$/, '');
-    const parts = inner.split(/\s*\|\s*/);
-    const tool = (parts[0] || '').toUpperCase().trim();
+    // Robust tag parsing using substring and split on pipes
+    const match = tag.match(/^\[ACTION:([A-Z]+)(?:\|(.*))?\]$/i);
+    if (!match) return { success: false, message: 'Invalid tool syntax.' };
 
-    const getEmail = (refId) => {
-      const id = parseInt(refId, 10);
-      if (isNaN(id) || id < 0 || id >= recentEmails.length) return null;
-      return recentEmails[id];
-    };
+    const tool = match[1].toUpperCase().trim();
+    const argsRaw = match[2] || '';
+    const parts = [tool, ...argsRaw.split('|')];
 
     try {
-      switch (tool) {
-
-        // ── READ ──────────────────────────────────────────────
-        case 'READ': {
-          const email = getEmail(parts[1]);
-          if (!email) return { success: false, message: 'Email reference not found.' };
-          if (!email.read) await EmailModel.markAsRead(email.id);
-          const bodySnippet = this.escapeHtml((email.body || '').substring(0, 3000));
-          const extraHtml = `\n\n📧 <b>${this.escapeHtml(email.subject)}</b>\n<i>From: ${this.escapeHtml(email.from_email)}</i>\n━━━━━━━━━━━━━━━━━━\n${bodySnippet}`;
-          return { success: true, extraHtml };
-        }
-
-        // ── REPLY ─────────────────────────────────────────────
-        case 'REPLY': {
-          if (!provider) return { success: false, message: 'No email provider configured.' };
-          const email = getEmail(parts[1]);
-          if (!email) return { success: false, message: 'Email reference not found.' };
-          const replyBody = parts.slice(2).join('|').trim();
-          if (!replyBody) return { success: false, message: 'Reply body is empty.' };
-          const toAddress = this.extractEmailAddress(email.from_email);
-          if (!toAddress) return { success: false, message: `Could not extract email address from: "${email.from_email}".` };
-          await provider.integration.sendEmail(toAddress, `Re: ${email.subject}`, replyBody);
-          await StatsModel.increment('emails_sent');
-          return { success: true, message: `Replied to ${email.from_email}` };
-        }
-
-        // ── SEND ──────────────────────────────────────────────
-        case 'SEND': {
-          if (!provider) return { success: false, message: 'No email provider configured.' };
-          const to = (parts[1] || '').trim();
-          const subject = (parts[2] || '').trim();
-          const body = parts.slice(3).join('|').trim();
-          if (!to || !subject || !body) return { success: false, message: 'SEND requires: to|subject|body.' };
-          const toAddress = this.extractEmailAddress(to);
-          await provider.integration.sendEmail(toAddress, subject, body);
-          await StatsModel.increment('emails_sent');
-          return { success: true, message: `Email sent to ${to}` };
-        }
-
-        // ── STAR ──────────────────────────────────────────────
-        case 'STAR': {
-          if (!provider) return { success: false, message: 'No email provider configured.' };
-          const email = getEmail(parts[1]);
-          if (!email) return { success: false, message: 'Email reference not found.' };
-          if (typeof provider.integration.starEmail === 'function') {
-            await provider.integration.starEmail(email.message_id);
-          }
-          await EmailModel.toggleStar(email.id); // update local DB
-          return { success: true, message: `Starred "${email.subject}"` };
-        }
-
-        // ── UNSTAR ────────────────────────────────────────────
-        case 'UNSTAR': {
-          if (!provider) return { success: false, message: 'No email provider configured.' };
-          const email = getEmail(parts[1]);
-          if (!email) return { success: false, message: 'Email reference not found.' };
-          if (typeof provider.integration.unstarEmail === 'function') {
-            await provider.integration.unstarEmail(email.message_id);
-          }
-          await EmailModel.toggleStar(email.id);
-          return { success: true, message: `Unstarred "${email.subject}"` };
-        }
-
-        // ── DELETE ────────────────────────────────────────────
-        case 'DELETE': {
-          if (!provider) return { success: false, message: 'No email provider configured.' };
-          const email = getEmail(parts[1]);
-          if (!email) return { success: false, message: 'Email reference not found.' };
-          if (typeof provider.integration.deleteEmail === 'function') {
-            await provider.integration.deleteEmail(email.message_id);
-          }
-          await EmailModel.delete(email.id);
-          return { success: true, message: `Deleted email: "${email.subject}"` };
-        }
-
-        // ── MARKREAD ──────────────────────────────────────────
-        case 'MARKREAD': {
-          const email = getEmail(parts[1]);
-          if (!email) return { success: false, message: 'Email reference not found.' };
-          await EmailModel.markAsRead(email.id);
-          if (provider && typeof provider.integration.markAsRead === 'function') {
-            await provider.integration.markAsRead(email.message_id).catch(() => {});
-          }
-          return { success: true, message: `Marked as read: "${email.subject}"` };
-        }
-
-        default:
-          return { success: false, message: `Unknown tool: ${tool}` };
+      const tools = this.getToolsRegistry();
+      if (tools[tool]) {
+        return await tools[tool](parts, recentEmails, provider, settings);
+      } else {
+        return { success: false, message: `Unknown tool: ${tool}` };
       }
     } catch (err) {
       return { success: false, message: err.message };
@@ -579,57 +576,69 @@ class TelegramIntegration {
       });
 
       // ── Parse ALL action tags from AI response ──
-      const actionTagRegex = /\[ACTION:[A-Z]+(?:\s*\|[^\]]*)?]/gi;
+      // Fix regex to be robust and allow closing brackets inside the tool args
+      const actionTagRegex = /\[ACTION:[A-Z]+(?:\|(?:[^\]]|\](?!\s*$))*)?\]/gi;
       const tags = response.match(actionTagRegex) || [];
       let displayResponse = response.replace(actionTagRegex, '').trim();
 
       // ── Execute Actions ──
       let extraHtml = '';
       const results = [];
+      let toolOutputs = [];
 
       for (const tag of tags) {
-        // Adjust the tag string to pass 0-indexed ID back to executeAction, 
-        // since executeAction expects indices for `recentEmails` array.
-        // Or we can modify executeAction to expect 1-based, but let's just 
-        // map the ID down by 1 right here before calling executeAction.
         let parsedTag = tag;
+        let isReply = false;
         try {
-          const inner = tag.replace(/^\[ACTION:/i, '').replace(/\]$/, '');
-          const parts = inner.split(/\s*\|\s*/);
-          const tool = (parts[0] || '').toUpperCase().trim();
-          if (['READ', 'REPLY', 'STAR', 'UNSTAR', 'DELETE', 'MARKREAD'].includes(tool)) {
-            let id = parseInt(parts[1], 10);
-            if (!isNaN(id)) {
-              parts[1] = (id - 1).toString(); // map 1-based to 0-based index
-              parsedTag = `[ACTION:${parts.join('|')}]`;
+          const match = tag.match(/^\[ACTION:([A-Z]+)(?:\|(.*))?\]$/i);
+          if (match) {
+            const tool = match[1].toUpperCase().trim();
+            const argsRaw = match[2] || '';
+            const parts = [tool, ...argsRaw.split('|')];
+
+            if (['READ', 'REPLY', 'STAR', 'UNSTAR', 'DELETE', 'MARKREAD'].includes(tool)) {
+              let id = parseInt(parts[1], 10);
+              if (!isNaN(id)) {
+                parts[1] = (id - 1).toString(); // map 1-based to 0-based index
+                parsedTag = `[ACTION:${parts.join('|')}]`;
+              }
+            }
+            if (tool === 'REPLY') {
+                isReply = true;
+                const idx = parseInt(parts[1], 10);
+                const email = recentEmails[idx];
+                if (email) {
+                    const replyBody = parts.slice(2).join('|').trim();
+                    const pendingId = await PendingActionModel.create({
+                        type: 'autoReply',
+                        email_id: email.id,
+                        reply_content: replyBody,
+                        status: 'pending',
+                        timestamp: new Date()
+                    });
+                    await this.notifyAutoReplyPending({ id: pendingId, reply_content: replyBody }, email);
+                    displayResponse = "I have drafted a reply for your approval.";
+                    continue;
+                }
             }
           }
         } catch(e) {}
 
-        if (tag.toUpperCase().includes('REPLY')) {
-            // Intercept REPLY commands to ask for manual user approval instead of sending directly
-            const inner = parsedTag.replace(/^\[ACTION:/i, '').replace(/\]$/, '');
-            const parts = inner.split(/\s*\|\s*/);
-            const idx = parseInt(parts[1], 10);
-            const email = recentEmails[idx];
-            if (email) {
-                const replyBody = parts.slice(2).join('|').trim();
-                const pendingId = await PendingActionModel.create({
-                    type: 'autoReply',
-                    email_id: email.id,
-                    reply_content: replyBody,
-                    status: 'pending',
-                    timestamp: new Date()
-                });
-                await this.notifyAutoReplyPending({ id: pendingId, reply_content: replyBody }, email);
-                displayResponse = "I have drafted a reply for your approval.";
-                continue; 
-            }
-        }
+        if (isReply) continue;
 
         const result = await this.executeAction(parsedTag, recentEmails, provider, settings);
         results.push(result);
         if (result.extraHtml) extraHtml += result.extraHtml;
+        if (result.outputMemory) toolOutputs.push(result.outputMemory);
+      }
+
+      // Inject tool outputs back into memory so the AI has context of what it just read
+      for (const output of toolOutputs) {
+        await MemoryModel.create({
+          type: 'conversation',
+          content: output,
+          timestamp: new Date()
+        });
       }
 
       // Send AI response purely as text
