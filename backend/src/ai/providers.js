@@ -5,143 +5,242 @@ import Anthropic from '@anthropic-ai/sdk';
 import { OpenRouter } from '@openrouter/sdk';
 import { SettingsModel } from '../database/models.js';
 
+// --- Strategy Definitions ---
+
+class Strategy {
+  constructor(apiKey, settings) {
+    this.apiKey = apiKey;
+    this.settings = settings;
+  }
+  async generateSummary(prompt, model) { throw new Error('Not implemented'); }
+  async generateReply(prompt, model) { throw new Error('Not implemented'); }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) { throw new Error('Not implemented'); }
+  async testConnection(model) { throw new Error('Not implemented'); }
+}
+
+class OpenAIStrategy extends Strategy {
+  constructor(apiKey, settings, baseURL) {
+    super(apiKey, settings);
+    this.client = new OpenAI({ apiKey: apiKey || 'empty', baseURL: baseURL || undefined });
+  }
+  async generateSummary(prompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }], max_tokens: 500 });
+    return res.choices[0].message.content;
+  }
+  async generateReply(prompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }], max_tokens: 1000 });
+    return res.choices[0].message.content;
+  }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages, max_tokens: 1000 });
+    return res.choices[0].message.content;
+  }
+  async testConnection(model) {
+    await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 10 });
+    return true;
+  }
+}
+
+class GroqStrategy extends Strategy {
+  constructor(apiKey, settings) {
+    super(apiKey, settings);
+    this.client = new Groq({ apiKey });
+  }
+  async generateSummary(prompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }], max_tokens: 500 });
+    return res.choices[0].message.content;
+  }
+  async generateReply(prompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }], max_tokens: 1000 });
+    return res.choices[0].message.content;
+  }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages, max_tokens: 1000 });
+    return res.choices[0].message.content;
+  }
+  async testConnection(model) {
+    await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 10 });
+    return true;
+  }
+}
+
+class GeminiStrategy extends Strategy {
+  constructor(apiKey, settings) {
+    super(apiKey, settings);
+    this.client = new GoogleGenerativeAI(apiKey);
+  }
+  async generateSummary(prompt, model) {
+    const res = await this.client.getGenerativeModel({ model }).generateContent(prompt);
+    return res.response.text();
+  }
+  async generateReply(prompt, model) {
+    const res = await this.client.getGenerativeModel({ model }).generateContent(prompt);
+    return res.response.text();
+  }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) {
+    const res = await this.client.getGenerativeModel({ model }).generateContent({
+      contents: [{ role: 'user', parts: [{ text: combinedPrompt }] }]
+    });
+    return res.response.text();
+  }
+  async testConnection(model) {
+    await this.client.getGenerativeModel({ model }).generateContent('Hello');
+    return true;
+  }
+}
+
+class AnthropicStrategy extends Strategy {
+  constructor(apiKey, settings) {
+    super(apiKey, settings);
+    this.client = new Anthropic({ apiKey });
+  }
+  async generateSummary(prompt, model) {
+    const res = await this.client.messages.create({ model, max_tokens: 500, messages: [{ role: 'user', content: prompt }] });
+    return res.content[0].text;
+  }
+  async generateReply(prompt, model) {
+    const res = await this.client.messages.create({ model, max_tokens: 1000, messages: [{ role: 'user', content: prompt }] });
+    return res.content[0].text;
+  }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) {
+    const res = await this.client.messages.create({
+      model, system: systemInstructions, max_tokens: 1000,
+      messages: [{ role: 'user', content: combinedPrompt.split('User Message:\n')[1] || combinedPrompt }]
+    });
+    return res.content[0].text;
+  }
+  async testConnection(model) {
+    await this.client.messages.create({ model, max_tokens: 10, messages: [{ role: 'user', content: 'Hello' }] });
+    return true;
+  }
+}
+
+class OpenRouterStrategy extends Strategy {
+  constructor(apiKey, settings) {
+    super(apiKey, settings);
+    this.client = new OpenRouter({ apiKey });
+  }
+  async generateSummary(prompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }], max_tokens: 500 });
+    return res.choices[0].message.content;
+  }
+  async generateReply(prompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: prompt }], max_tokens: 1000 });
+    return res.choices[0].message.content;
+  }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) {
+    const res = await this.client.chat.completions.create({ model, messages, max_tokens: 1000 });
+    return res.choices[0].message.content;
+  }
+  async testConnection(model) {
+    await this.client.chat.completions.create({ model, messages: [{ role: 'user', content: 'Hello' }], max_tokens: 10 });
+    return true;
+  }
+}
+
+class OllamaStrategy extends Strategy {
+  constructor(apiKey, settings) {
+    super(apiKey, settings);
+    this.baseUrl = process.env.OLLAMA_BASE_URL || 'http://localhost:11434';
+  }
+  async generateSummary(prompt, model) {
+    const res = await fetch(`${this.baseUrl}/api/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, prompt, stream: false })
+    });
+    const data = await res.json();
+    return data.response;
+  }
+  async generateReply(prompt, model) {
+    const res = await fetch(`${this.baseUrl}/api/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, prompt, stream: false })
+    });
+    const data = await res.json();
+    return data.response;
+  }
+  async generateChatResponse(messages, systemInstructions, combinedPrompt, model) {
+    const res = await fetch(`${this.baseUrl}/api/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: combinedPrompt }], stream: false })
+    });
+    const data = await res.json();
+    return data.message.content;
+  }
+  async testConnection(model) {
+    const res = await fetch(`${this.baseUrl}/api/tags`);
+    return res.ok;
+  }
+}
+
+
 class AIProvider {
   constructor() {
-    this.client = null;
-    this.provider = null;
+    this.strategy = null;
+    this.providerName = null;
+    this.apiKey = null;
   }
 
-  async getClient() {
+  async getStrategy() {
     const settings = await SettingsModel.get();
-    this.provider = settings.ai_provider || 'openai';
+    const currentProviderName = settings.ai_provider || 'openai';
+    const currentApiKey = settings.ai_api_key;
+    const currentEndpoint = settings.custom_ai_endpoint || '';
+
+    // Check if we can reuse the cached strategy
+    if (this.strategy && this.providerName === currentProviderName && this.apiKey === currentApiKey && this.endpoint === currentEndpoint) {
+        return this.strategy;
+    }
     
-    switch (this.provider) {
+    this.providerName = currentProviderName;
+    this.apiKey = currentApiKey;
+    this.endpoint = currentEndpoint;
+
+    switch (this.providerName) {
       case 'openai':
-        this.client = new OpenAI({ apiKey: settings.ai_api_key });
+        this.strategy = new OpenAIStrategy(this.apiKey, settings);
         break;
       case 'groq':
-        this.client = new Groq({ apiKey: settings.ai_api_key });
+        this.strategy = new GroqStrategy(this.apiKey, settings);
         break;
       case 'gemini':
-        this.client = new GoogleGenerativeAI(settings.ai_api_key);
+        this.strategy = new GeminiStrategy(this.apiKey, settings);
         break;
       case 'anthropic':
-        this.client = new Anthropic({ apiKey: settings.ai_api_key });
+        this.strategy = new AnthropicStrategy(this.apiKey, settings);
         break;
       case 'openrouter':
-        this.client = new OpenRouter({ apiKey: settings.ai_api_key });
+        this.strategy = new OpenRouterStrategy(this.apiKey, settings);
         break;
       case 'custom':
         let customEndpoint = settings.custom_ai_endpoint || '';
-        
-        // Remove trailing slash if present
         if (customEndpoint.endsWith('/')) customEndpoint = customEndpoint.slice(0, -1);
-        
-        // If user accidentally glued the full endpoint instead of the base URL, remove it
-        // e.g., "https://api.mulerun.com/v1/chat/completions" -> "https://api.mulerun.com/v1"
-        if (customEndpoint.endsWith('/chat/completions')) {
-          customEndpoint = customEndpoint.replace(/\/chat\/completions$/, '');
-        }
-
-        // Auto-correct missing /v1 for common local AI servers (Ollama, LM Studio)
+        if (customEndpoint.endsWith('/chat/completions')) customEndpoint = customEndpoint.replace(/\/chat\/completions$/, '');
         if ((customEndpoint.includes(':11434') || customEndpoint.includes(':1234')) && !customEndpoint.endsWith('/v1') && !customEndpoint.endsWith('/api')) {
           customEndpoint += '/v1';
         }
-
-        this.client = new OpenAI({ 
-          apiKey: settings.ai_api_key || 'empty', 
-          baseURL: customEndpoint || undefined
-        });
+        this.strategy = new OpenAIStrategy(this.apiKey, settings, customEndpoint);
         break;
       case 'ollama':
-        this.client = {
-          baseUrl: process.env.OLLAMA_BASE_URL || 'http://localhost:11434',
-          model: settings.ai_model || 'llama2'
-        };
+        this.strategy = new OllamaStrategy(this.apiKey, settings);
         break;
       default:
-        throw new Error(`Unsupported AI provider: ${this.provider}`);
+        throw new Error(`Unsupported AI provider: ${this.providerName}`);
     }
-    
-    return this.client;
+    return this.strategy;
   }
 
   async generateSummary(emailContent, systemInstructions) {
     try {
       const settings = await SettingsModel.get();
-      const client = await this.getClient();
+      const strategy = await this.getStrategy();
       const model = settings.ai_model || this.getDefaultModel();
-
       const prompt = `${systemInstructions}\n\nSummarize this email:\n\n${emailContent}`;
-
-      let output = '';
-      switch (this.provider) {
-        case 'custom':
-        case 'openai':
-          const openaiResponse = await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 500
-          });
-          output = openaiResponse.choices[0].message.content;
-          break;
-
-        case 'groq':
-          const groqResponse = await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 500
-          });
-          output = groqResponse.choices[0].message.content;
-          break;
-
-        case 'gemini':
-          {
-            const geminiModel = client.getGenerativeModel({ model });
-            const geminiResult = await geminiModel.generateContent(prompt);
-            output = geminiResult.response.text();
-          }
-          break;
-
-        case 'anthropic':
-          const anthropicResponse = await client.messages.create({
-            model: model,
-            max_tokens: 500,
-            messages: [{ role: 'user', content: prompt }]
-          });
-          output = anthropicResponse.content[0].text;
-          break;
-
-        case 'openrouter':
-          const openrouterResponse = await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 500
-          });
-          output = openrouterResponse.choices[0].message.content;
-          break;
-
-        case 'ollama':
-          const ollamaResponse = await fetch(`${client.baseUrl}/api/generate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: client.model,
-              prompt: prompt,
-              stream: false
-            })
-          });
-          const ollamaData = await ollamaResponse.json();
-          output = ollamaData.response;
-          break;
-
-        default:
-          throw new Error(`Unsupported AI provider: ${this.provider}`);
-      }
+      const output = await strategy.generateSummary(prompt, model);
       return this.cleanResponse(output);
     } catch (error) {
       console.error('AI summary error:', error.message);
-      if (this.provider === 'custom' && error.status === 404) {
+      if (this.providerName === 'custom' && error.status === 404) {
         throw new Error(`Custom AI Endpoint 404 Error: The '/chat/completions' route was not found on your server. \nSolution: Make sure your Custom Endpoint URL ends with '/v1' (e.g., http://localhost:11434/v1 for Ollama) and that the model name is correct.`);
       }
       throw error;
@@ -157,83 +256,19 @@ class AIProvider {
   async generateReply(emailContent, systemInstructions, template = null) {
     try {
       const settings = await SettingsModel.get();
-      const client = await this.getClient();
+      const strategy = await this.getStrategy();
       const model = settings.ai_model || this.getDefaultModel();
 
       let prompt = `${systemInstructions}\n\nGenerate a reply to this email:\n\n${emailContent}`;
-      
       if (template) {
         prompt += `\n\nUse this template/context: ${template}`;
       }
 
-      let output = '';
-      switch (this.provider) {
-        case 'custom':
-        case 'openai':
-          const openaiResponse = await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 1000
-          });
-          output = openaiResponse.choices[0].message.content;
-          break;
-
-        case 'groq':
-          const groqResponse = await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 1000
-          });
-          output = groqResponse.choices[0].message.content;
-          break;
-
-        case 'gemini':
-          {
-            const geminiModel = client.getGenerativeModel({ model });
-            const geminiResult = await geminiModel.generateContent(prompt);
-            output = geminiResult.response.text();
-          }
-          break;
-
-        case 'anthropic':
-          const anthropicResponse = await client.messages.create({
-            model: model,
-            max_tokens: 1000,
-            messages: [{ role: 'user', content: prompt }]
-          });
-          output = anthropicResponse.content[0].text;
-          break;
-
-        case 'openrouter':
-          const openrouterResponse = await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: prompt }],
-            max_tokens: 1000
-          });
-          output = openrouterResponse.choices[0].message.content;
-          break;
-
-        case 'ollama':
-          const ollamaResponse = await fetch(`${client.baseUrl}/api/generate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: client.model,
-              prompt: prompt,
-              stream: false
-            })
-          });
-          const ollamaData = await ollamaResponse.json();
-          output = ollamaData.response;
-          break;
-
-        default:
-          throw new Error(`Unsupported AI provider: ${this.provider}`);
-      }
+      const output = await strategy.generateReply(prompt, model);
       return this.cleanResponse(output);
     } catch (error) {
       console.error('AI reply generation error:', error.message);
-      if (this.provider === 'custom' && error.status === 404) {
+      if (this.providerName === 'custom' && error.status === 404) {
         throw new Error(`Custom AI Endpoint 404 Error: The '/chat/completions' route was not found on your server. \nSolution: Make sure your Custom Endpoint URL ends with '/v1' (e.g., http://localhost:11434/v1 for Ollama) and that the model name is correct.`);
       }
       throw error;
@@ -243,97 +278,20 @@ class AIProvider {
   async generateChatResponse(userMessage, systemInstructions) {
     try {
       const settings = await SettingsModel.get();
-      const client = await this.getClient();
+      const strategy = await this.getStrategy();
       const model = settings.ai_model || this.getDefaultModel();
 
-      // For models that support System message separation
       const messages = [
         { role: 'system', content: systemInstructions },
         { role: 'user', content: userMessage }
       ];
-
-      // Fallback combined prompt for models that don't nicely support system roles in basic APIs
       const combinedPrompt = `${systemInstructions}\n\nUser Message:\n${userMessage}`;
 
-      let output = '';
-      switch (this.provider) {
-        case 'openai':
-          const openaiResponse = await client.chat.completions.create({
-            model: model,
-            messages: messages,
-            max_tokens: 1000
-          });
-          output = openaiResponse.choices[0].message.content;
-          break;
-
-        case 'custom':
-          const customResponse = await client.chat.completions.create({
-            model: model,
-            messages: messages,
-            max_tokens: 1000
-          });
-          output = customResponse.choices[0].message.content;
-          break;
-
-        case 'groq':
-          const groqResponse = await client.chat.completions.create({
-            model: model,
-            messages: messages,
-            max_tokens: 1000
-          });
-          output = groqResponse.choices[0].message.content;
-          break;
-
-        case 'gemini':
-          {
-            const geminiModel = client.getGenerativeModel({ model });
-            const geminiResult = await geminiModel.generateContent({
-              contents: [{ role: 'user', parts: [{ text: combinedPrompt }] }]
-            });
-            output = geminiResult.response.text();
-          }
-          break;
-
-        case 'anthropic':
-          const anthropicResponse = await client.messages.create({
-            model: model,
-            system: systemInstructions,
-            messages: [{ role: 'user', content: userMessage }],
-            max_tokens: 1000
-          });
-          output = anthropicResponse.content[0].text;
-          break;
-
-        case 'openrouter':
-          const openrouterResponse = await client.chat.completions.create({
-            model: model,
-            messages: messages,
-            max_tokens: 1000
-          });
-          output = openrouterResponse.choices[0].message.content;
-          break;
-
-        case 'ollama':
-          const ollamaResponse = await fetch(`${client.baseUrl}/api/chat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              model: client.model,
-              messages: [{ role: 'user', content: combinedPrompt }],
-              stream: false
-            })
-          });
-          const ollamaData = await ollamaResponse.json();
-          output = ollamaData.message.content;
-          break;
-
-        default:
-          throw new Error(`Unsupported AI provider: ${this.provider}`);
-      }
+      const output = await strategy.generateChatResponse(messages, systemInstructions, combinedPrompt, model);
       return this.cleanResponse(output);
     } catch (error) {
       console.error('AI chat generation error:', error.message);
-      if (this.provider === 'custom' && error.status === 404) {
+      if (this.providerName === 'custom' && error.status === 404) {
         throw new Error(`Custom AI Endpoint 404 Error: The '/chat/completions' route was not found on your server. \nSolution: Make sure your Custom Endpoint URL ends with '/v1' (e.g., http://localhost:11434/v1 for Ollama) and that the model name is correct.`);
       }
       throw error;
@@ -349,63 +307,16 @@ class AIProvider {
       openrouter: 'openai/gpt-5.4',
       ollama: 'llama3.2'
     };
-    return models[this.provider] || 'gpt-5.4';
+    return models[this.providerName || 'openai'] || 'gpt-5.4';
   }
 
   async testConnection() {
     try {
-      const client = await this.getClient();
+      const strategy = await this.getStrategy();
       const settings = await SettingsModel.get();
       const model = settings.ai_model || this.getDefaultModel();
 
-      switch (this.provider) {
-        case 'custom':
-        case 'openai':
-          await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: 'Hello' }],
-            max_tokens: 10
-          });
-          return true;
-
-        case 'groq':
-          await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: 'Hello' }],
-            max_tokens: 10
-          });
-          return true;
-
-        case 'gemini':
-          {
-            const geminiModel = client.getGenerativeModel({ model });
-            await geminiModel.generateContent('Hello');
-            return true;
-          }
-
-        case 'anthropic':
-          await client.messages.create({
-            model: model,
-            max_tokens: 10,
-            messages: [{ role: 'user', content: 'Hello' }]
-          });
-          return true;
-
-        case 'openrouter':
-          await client.chat.completions.create({
-            model: model,
-            messages: [{ role: 'user', content: 'Hello' }],
-            max_tokens: 10
-          });
-          return true;
-
-        case 'ollama':
-          const response = await fetch(`${client.baseUrl}/api/tags`);
-          return response.ok;
-
-        default:
-          return false;
-      }
+      return await strategy.testConnection(model);
     } catch (error) {
       console.error('AI connection test error:', error.message);
       return false;

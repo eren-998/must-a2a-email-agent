@@ -7,9 +7,25 @@ export const SettingsModel = {
   },
 
   update(updates) {
+    // Whitelist allowed columns to prevent SQL injection via object keys
+    const allowedColumns = [
+      'telegram_bot_token', 'telegram_chat_id', 'gmail_client_id',
+      'gmail_client_secret', 'gmail_refresh_token', 'outlook_client_id',
+      'outlook_client_secret', 'outlook_refresh_token', 'custom_imap_host',
+      'custom_imap_port', 'custom_smtp_host', 'custom_smtp_port',
+      'custom_email', 'custom_password', 'active_email_provider',
+      'ai_provider', 'ai_api_key', 'ai_model', 'system_instructions',
+      'custom_ai_endpoint', 'auto_reply_enabled', 'auto_reply_tags',
+      'auto_reply_template', 'human_in_loop', 'email_check_interval',
+      'daily_summary_enabled', 'daily_summary_time'
+    ];
+
     // Security: Filter out masked fields so we don't accidentally overwrite real secrets
     const filteredUpdates = {};
     for (const [key, value] of Object.entries(updates)) {
+      if (!allowedColumns.includes(key)) {
+        continue;
+      }
       if (typeof value === 'string' && value.includes('********')) {
         continue;
       }
@@ -20,6 +36,7 @@ export const SettingsModel = {
     if (fields.length === 0) return;
 
     const values = Object.values(filteredUpdates);
+    // Secure interpolation as columns are validated against the whitelist
     const setClause = fields.map(f => `${f} = ?`).join(', ');
     
     return db.prepare(`UPDATE settings SET ${setClause} WHERE id = 1`).run(...values);
@@ -87,8 +104,23 @@ export const EmailModel = {
   },
 
   update(id, updates) {
-    const fields = Object.keys(updates);
-    const values = Object.values(updates);
+    const allowedColumns = [
+      'source', 'message_id', 'from_email', 'to_emails',
+      'subject', 'body', 'summary', 'timestamp', 'read',
+      'starred', 'labels'
+    ];
+
+    const filteredUpdates = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (allowedColumns.includes(key)) {
+        filteredUpdates[key] = value;
+      }
+    }
+
+    const fields = Object.keys(filteredUpdates);
+    if (fields.length === 0) return;
+
+    const values = Object.values(filteredUpdates);
     const setClause = fields.map(f => `${f} = ?`).join(', ');
     
     return db.prepare(`UPDATE emails SET ${setClause} WHERE id = ?`).run(...values, id);

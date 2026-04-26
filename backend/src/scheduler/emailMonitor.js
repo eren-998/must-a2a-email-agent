@@ -43,26 +43,30 @@ async function fetchAndProcessEmails() {
 
     let newEmailsCount = 0;
     for (const email of allEmails) {
-      const existing = await EmailModel.getByMessageId(email.message_id);
-      if (!existing) {
-        const summary = await AIProvider.generateSummary(email.body, settings.system_instructions);
-        email.summary = summary;
-        const id = await EmailModel.create(email);
-        email.id = id;
-        
-        await StatsModel.increment('emails_processed');
-        await StatsModel.increment('emails_summarized');
-        
-        // Only notify via Telegram if daily summary / notifications are enabled
-        if (settings.daily_summary_enabled) {
-          await TelegramIntegration.notifyNewEmail(email);
+      try {
+        const existing = await EmailModel.getByMessageId(email.message_id);
+        if (!existing) {
+          const summary = await AIProvider.generateSummary(email.body, settings.system_instructions);
+          email.summary = summary;
+          const id = await EmailModel.create(email);
+          email.id = id;
+
+          await StatsModel.increment('emails_processed');
+          await StatsModel.increment('emails_summarized');
+
+          // Only notify via Telegram if daily summary / notifications are enabled
+          if (settings.daily_summary_enabled) {
+            await TelegramIntegration.notifyNewEmail(email);
+          }
+
+          if (settings.auto_reply_enabled) {
+            await checkAndCreateAutoReply(email, settings);
+          }
+
+          newEmailsCount++;
         }
-        
-        if (settings.auto_reply_enabled) {
-          await checkAndCreateAutoReply(email, settings);
-        }
-        
-        newEmailsCount++;
+      } catch (error) {
+        console.error(`Error processing email ${email.message_id}:`, error.message);
       }
     }
 
